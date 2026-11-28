@@ -84,7 +84,7 @@ DeepSeek Harness 的辅助插件包，目前管三件事：
 
 ## 配置
 
-行 id 是 `aux`。`cordis.patch.yml` 里的十六项是**出厂默认**；装好之后在
+行 id 是 `aux`。`cordis.patch.yml` 里的十七项是**出厂默认**；装好之后在
 **设置 → 砚砚工具包** 里改，保存即生效，不用重启：
 
 | 键 | 默认 | 说明 |
@@ -104,6 +104,7 @@ DeepSeek Harness 的辅助插件包，目前管三件事：
 | `rotateReminderDays` | `7` | 仅 `interval` 模式用：隔几天提醒，钳制到 1–365。 |
 | `rotateReminderWeekday` | `6` | 仅 `weekly` 模式用：0 = 周日 … 6 = 周六；越界或非法回落 6。 |
 | `rotateReminderDayOfMonth` | `1` | 仅 `monthly` 模式用：每月几号，1–28（每月都有）；越界回落 1。 |
+| `memoryReminderWeekday` | `0` | 记忆库整理提醒：-1 = 关闭，0 = 周日 … 6 = 周六。到选定的星期几，在注入里说一句「记忆库该过一遍了」并指向 `mnemon-curation` 技能；同一个本地日期只提醒一次。与换新提醒的星期各存各的。 |
 | `timeZone` | `Asia/Shanghai` | 时钟行、以及换新提醒算「周几 / 几号」用的 IANA 时区。 |
 
 四个布尔（`injectPerTurn`、三档各自的「写交接」勾 `handoverTemplateEnabled` /
@@ -129,6 +130,7 @@ DeepSeek Harness 的辅助插件包，目前管三件事：
 即将折叠（%）   [ 75 ] %   ☑ 写交接        到这里会更新同一份交接文件（不是新建）。填 0 = 关闭。
 即将用完（%）   [ 90 ] %   ☑ 写交接        同上，最后一次更新。填 0 = 关闭。
 写长期记忆（%） [ 50 ] %                    填 0 = 关闭。
+记忆库整理提醒  [ 周日 ▾ ]                  按星期几提醒整理长期记忆；选「关闭」= 不提醒。
 ```
 
 老版本留下的旧键**已经删掉**：更早的 `handoverEnabled`，2.4.0 的 `templateEnabled`

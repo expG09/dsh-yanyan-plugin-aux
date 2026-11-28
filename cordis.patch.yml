@@ -17,4 +17,5 @@
         rotateReminderDays: 7
         rotateReminderWeekday: 6
         rotateReminderDayOfMonth: 1
+        memoryReminderWeekday: 0
         timeZone: Asia/Shanghai

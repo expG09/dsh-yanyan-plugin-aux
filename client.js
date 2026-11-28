@@ -67,6 +67,12 @@ window.__ModuleLoader__.load({
       { value: '0', label: '周日' },
     ]
 
+    /** 记忆库整理提醒：-1 = 关闭，其余同 WEEKDAYS。 */
+    const MEMORY_DAYS = [
+      { value: '-1', label: '关闭' },
+      ...WEEKDAYS,
+    ]
+
     /* ⚠️ 不看 res.ok 的话，HTTP 500 的 { ok:false, error } 会被当成“已保存”。
        失败时优先把宿主给的 error 原文带出来，方便看出是校验没过还是磁盘写不了，
        而不是只有一句 HTTP 400。 */
@@ -201,6 +207,7 @@ window.__ModuleLoader__.load({
       rotateReminderDays: String(settings.rotateReminderDays ?? 7),
       rotateReminderWeekday: String(settings.rotateReminderWeekday ?? 6),
       rotateReminderDayOfMonth: String(settings.rotateReminderDayOfMonth ?? 1),
+      memoryReminderWeekday: String(settings.memoryReminderWeekday ?? 0),
     })
 
     /** 文本 → 数字；空串 / 非数字返回 null（交给校验按“填错了”处理）。 */
@@ -407,6 +414,18 @@ window.__ModuleLoader__.load({
           return
         }
 
+        // 记忆库整理提醒：-1 = 关闭，0–6 = 周几
+        const memoryWeekday = numOf(draft.memoryReminderWeekday)
+        if (
+          memoryWeekday === null ||
+          !Number.isInteger(memoryWeekday) ||
+          memoryWeekday < -1 ||
+          memoryWeekday > 6
+        ) {
+          setError('「记忆库整理提醒」必须是「关闭」或周一到周日')
+          return
+        }
+
         setSaving('save')
         try {
           const r = await jpost('/settings', {
@@ -430,6 +449,7 @@ window.__ModuleLoader__.load({
               Number.isInteger(dayOfMonth) && dayOfMonth >= 1 && dayOfMonth <= 28
                 ? dayOfMonth
                 : 1,
+            memoryReminderWeekday: memoryWeekday,
             scopeSessions: parseSessionList(draft.scopeSessions),
           })
           if (!alive.current) return
@@ -673,6 +693,19 @@ window.__ModuleLoader__.load({
               onChange: (value) => setDraft({ ...draft, ledgerPercent: value }),
             }),
             h('span', { style: S.hint }, ledgerOff ? '填 0 = 关闭（该档已关闭）' : '填 0 = 关闭'))),
+
+        h(Field, {
+          title: '记忆库整理提醒',
+          note:
+            '按星期几提醒整理长期记忆：到了就在注入里说一句「记忆库该过一遍了」，同一个日子只提醒一次。' +
+            '选「关闭」= 不提醒。默认周日。',
+        },
+          h(SelectRow, {
+            value: draft.memoryReminderWeekday,
+            disabled,
+            options: MEMORY_DAYS,
+            onChange: (value) => setDraft({ ...draft, memoryReminderWeekday: value }),
+          })),
 
         h(Field, {
           title: '换会话提醒周期',

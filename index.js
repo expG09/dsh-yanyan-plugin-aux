@@ -139,6 +139,24 @@ const REMINDERS = Object.freeze([
 /** 写长期记忆这一档的注入文案：只有这一句，不探测 mnemon 在不在，也不落任何文件。 */
 const LEDGER_REMINDER_TEXT = '顺带把这一场的结论落进长期记忆。';
 
+/**
+ * 翻技能提醒：水位到点就注入一句，提醒去看「怎么说话」那份技能。
+ * 每档每会话只说一次，名额跟其它档位分开记（key 不能重名）。
+ * 想改档位直接改这里的 percent。
+ */
+const SKILL_REMINDERS = Object.freeze([
+  {
+    key: 'skill20',
+    percent: 20,
+    text: '翻一下 speak-like-a-person（怎么说话）——后面这几十轮别掉回模板腔。',
+  },
+  {
+    key: 'skill55',
+    percent: 55,
+    text: '再翻一下 speak-like-a-person，离上回看已经隔了一大截。',
+  },
+]);
+
 /** token 数按 K 显示，去掉无意义的 .0 尾巴；不足 1K 就报原数。 */
 function fmtTokens(value) {
   if (value < 1000) return String(Math.round(value));
@@ -174,6 +192,32 @@ function buildFormatter(timeZone) {
   }
 }
 
+/** 按 timeZone 取本地日期 `YYYY-MM-DD` 与周几（0=周日；-1=拿不到）。 */
+function localDayInfo(nowMs, timeZone) {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+    });
+    const parts = fmt.formatToParts(new Date(nowMs));
+    const get = (type) => parts.find((part) => part.type === type)?.value ?? '';
+    const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    return {
+      key: `${get('year')}-${get('month')}-${get('day')}`,
+      weekday: weekdayMap[get('weekday')] ?? -1,
+    };
+  } catch {
+    const d = new Date(nowMs);
+    return {
+      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+      weekday: d.getDay(),
+    };
+  }
+}
+
 /** 启动与注入的自检日志：写在 clock 同目录的 aux-debug.log，超过 200KB 就不再写。 */
 function makeDiag(clockFile) {
   const file = clockFile ? join(dirname(clockFile), 'aux-debug.log') : '';
@@ -196,17 +240,21 @@ function makeDiag(clockFile) {
  * 都不许影响会话：读失败当「从没提醒过」，写失败吞掉，宿主另有内存兜底。
  */
 function makeStateStore(file) {
-  /** 返回 `{ lastRotateReminderAt }`，字段要么是 ISO 字符串要么是 null。 */
+  /** 返回 `{ lastRotateReminderAt, lastMemoryReminderDay }`，值要么是字符串要么是 null。 */
   function read() {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { lastRotateReminderAt: null };
+        return { lastRotateReminderAt: null, lastMemoryReminderDay: null };
       }
       const at = parsed.lastRotateReminderAt;
-      return { lastRotateReminderAt: typeof at === 'string' ? at : null };
+      const day = parsed.lastMemoryReminderDay;
+      return {
+        lastRotateReminderAt: typeof at === 'string' ? at : null,
+        lastMemoryReminderDay: typeof day === 'string' ? day : null,
+      };
     } catch {
-      return { lastRotateReminderAt: null };
+      return { lastRotateReminderAt: null, lastMemoryReminderDay: null };
     }
   }
 
@@ -214,7 +262,10 @@ function makeStateStore(file) {
   function write(state) {
     try {
       mkdirSync(dirname(file), { recursive: true });
-      const body = { lastRotateReminderAt: state.lastRotateReminderAt };
+      const body = {
+        lastRotateReminderAt: state.lastRotateReminderAt ?? null,
+        lastMemoryReminderDay: state.lastMemoryReminderDay ?? null,
+      };
       writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, 'utf8');
       return true;
     } catch {
@@ -265,6 +316,12 @@ export function apply(ctx, config) {
    * 免得每个 pre-step 都重复提醒一次。0 = 本进程还没提醒过。
    */
   let lastRotateReminderMs = 0;
+
+  /**
+   * 周日整理提醒：上次提醒的本地日期（YYYY-MM-DD）。状态文件优先，内存兜底；
+   * 同一个周日只注入一次，重启后不会重复。
+   */
+  let lastMemoryReminderDay = stateStore.read().lastMemoryReminderDay;
 
   /** /api/aux 路由是否已挂上。webServer 是可选服务，启动时拿不到就在第一次 pre-step 再试一次。 */
   let routesMounted = false;
@@ -543,6 +600,14 @@ export function apply(ctx, config) {
         // 其它三档都带水位前缀，这一句也带上，免得看不出是哪条触发线
         texts.push(`上下文 ${watermark.percent}%：${LEDGER_REMINDER_TEXT}`);
       }
+      // 翻技能提醒：跟上面的水位档一样，跨过就说一次，每档每会话只占一个名额。
+      // 文案里的数字是当下水位，不是档位线——到 55% 时才第一次扫到 20% 那档也能看出来。
+      for (const skillReminder of SKILL_REMINDERS) {
+        if (watermark.percent >= skillReminder.percent && !seen.has(skillReminder.key)) {
+          seen.add(skillReminder.key);
+          texts.push(`上下文 ${watermark.percent}%：${skillReminder.text}`);
+        }
+      }
       // 换新提醒：每次 pre-step 都查（不限第几步）。周期三选一（interval / weekly / monthly），
       // 「周几 / 几号」按 timeZone 算本地日期；从未提醒过就立刻提醒。
       // 到点就注入一次并落状态；关机期间错过的那次，下次打开的第一轮补上，而且只补一次。
@@ -557,7 +622,24 @@ export function apply(ctx, config) {
         // 顺带在时钟文件里留一行标记；写失败只吞掉，不影响上面的注入
         appendRotateMarkerLine(settings, watermark.percent);
         // 写失败不重试到爆：内存里的时间已经挡住本进程的重复提醒，重启后再说
-        stateStore.write({ lastRotateReminderAt: new Date(lastRotateReminderMs).toISOString() });
+        stateStore.write({
+          ...stateStore.read(),
+          lastRotateReminderAt: new Date(lastRotateReminderMs).toISOString(),
+        });
+      }
+      // 记忆库整理提醒：按 settings.memoryReminderWeekday 判断（-1 = 关闭；0=周日 … 6=周六），
+      // 同一个日子只注入一次（状态文件 + 内存双保险）。关机错过不补——它是提醒，不是任务。
+      const memoryWeekday = settings.memoryReminderWeekday;
+      if (memoryWeekday >= 0) {
+        const today = localDayInfo(Date.now(), settings.timeZone);
+        if (today.weekday === memoryWeekday && lastMemoryReminderDay !== today.key) {
+          lastMemoryReminderDay = today.key;
+          texts.push(
+            '记忆库整理提醒：今天到了整理日——读 `mnemon-curation` 技能，按「诊断 → 盘点 → 三档」扫一眼；' +
+              '该合并的、该删的、该降级的先列单给他圈，别直接动。',
+          );
+          stateStore.write({ ...stateStore.read(), lastMemoryReminderDay: lastMemoryReminderDay });
+        }
       }
       if (texts.length === 0) return decision;
       // 带上会话 id：日志里没有它就没法判断某条注入属于哪个会话（范围限定时尤其重要）

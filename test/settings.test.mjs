@@ -43,6 +43,7 @@ const BASE = {
   rotateReminderDays: 14,
   rotateReminderWeekday: 3,
   rotateReminderDayOfMonth: 15,
+  memoryReminderWeekday: 2,
   timeZone: 'Asia/Shanghai',
 };
 
@@ -101,7 +102,7 @@ function assertLadder(out, label) {
 const workDir = mkdtempSync(join(tmpdir(), 'aux-settings-test-'));
 
 try {
-  test('出厂默认值就是 patch 里那十六项', () => {
+  test('出厂默认值就是 patch 里那十七项', () => {
     assert.deepEqual(DEFAULT_SETTINGS.clockFile, 'G:\\yanyan-workspace\\report-cache\\clock.md');
     assert.equal(DEFAULT_SETTINGS.clockIntervalHours, 6);
     assert.equal(DEFAULT_SETTINGS.injectPerTurn, true);
@@ -118,10 +119,12 @@ try {
     assert.equal(DEFAULT_SETTINGS.rotateReminderDays, 7);
     assert.equal(DEFAULT_SETTINGS.rotateReminderWeekday, 6);
     assert.equal(DEFAULT_SETTINGS.rotateReminderDayOfMonth, 1);
+    // 记忆库整理提醒：默认周日；-1 = 关闭
+    assert.equal(DEFAULT_SETTINGS.memoryReminderWeekday, 0);
     assert.deepEqual([...DEFAULT_SETTINGS.scopeSessions], []);
     assert.equal(DEFAULT_SETTINGS.timeZone, 'Asia/Shanghai');
-    // 2.4.0 的十四项 + 写长期记忆一档 + 加回来的两个勾 = 十六项
-    assert.equal(Object.keys(DEFAULT_SETTINGS).length, 16);
+    // 2.4.0 的十四项 + 写长期记忆一档 + 加回来的两个勾 + 记忆库整理提醒 = 十七项
+    assert.equal(Object.keys(DEFAULT_SETTINGS).length, 17);
     for (const gone of REMOVED_KEYS) {
       assert.equal(gone in DEFAULT_SETTINGS, false, `${gone} 应从出厂默认里删掉`);
     }
@@ -327,6 +330,35 @@ try {
       );
     }
     assert.equal(normalizeSettings({ rotateReminderDayOfMonth: 5.6 }, BASE).rotateReminderDayOfMonth, 6);
+  });
+
+  test('记忆库整理提醒：-1 = 关闭，0–6 = 周几，非法回落', () => {
+    // -1 合法（关闭）
+    assert.equal(normalizeSettings({ memoryReminderWeekday: -1 }, BASE).memoryReminderWeekday, -1);
+    // 0 = 周日 … 6 = 周六
+    for (let weekday = 0; weekday <= 6; weekday += 1) {
+      assert.equal(
+        normalizeSettings({ memoryReminderWeekday: weekday }, BASE).memoryReminderWeekday,
+        weekday,
+      );
+    }
+    // 越界 / 非数字回落 base（BASE 里是 2）
+    for (const bad of [-2, 7, 8, '6', null, {}, []]) {
+      assert.equal(
+        normalizeSettings({ memoryReminderWeekday: bad }, BASE).memoryReminderWeekday,
+        BASE.memoryReminderWeekday,
+        `记忆库星期 ${String(bad)} 应该回落`,
+      );
+    }
+    // 小数按四舍五入取整后再判区间
+    assert.equal(normalizeSettings({ memoryReminderWeekday: 1.4 }, BASE).memoryReminderWeekday, 1);
+    // 与换新提醒的星期各存各的，互不影响
+    const out = normalizeSettings(
+      { memoryReminderWeekday: -1, rotateReminderWeekday: 0 },
+      BASE,
+    );
+    assert.equal(out.memoryReminderWeekday, -1);
+    assert.equal(out.rotateReminderWeekday, 0);
   });
 
   test('生效范围 scopeSessions：去空白、去空串、去重，非数组回落 base', () => {
@@ -704,6 +736,7 @@ try {
       rotateReminderDays: 3,
       rotateReminderWeekday: 5,
       rotateReminderDayOfMonth: 2,
+      memoryReminderWeekday: 4,
       timeZone: 'UTC',
     };
     writeSettings(file, value);
@@ -746,6 +779,7 @@ try {
       rotateReminderDays: 365,
       rotateReminderWeekday: DEFAULT_SETTINGS.rotateReminderWeekday,
       rotateReminderDayOfMonth: DEFAULT_SETTINGS.rotateReminderDayOfMonth,
+      memoryReminderWeekday: DEFAULT_SETTINGS.memoryReminderWeekday,
       timeZone: DEFAULT_SETTINGS.timeZone,
     });
   });
