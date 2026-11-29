@@ -527,6 +527,37 @@ export function apply(ctx, config) {
     return resolve(dir, dayFileName(now));
   }
 
+  /**
+   * 交接文件的互斥锁（best-effort）：`<file>.lock` 用 'wx' 独占创建，拿不到就短暂重试。
+   * 拿锁失败也照写——宁可多一段，不要因为锁不到而什么都不写。
+   * 交接是低频动作（一天几次），这里用忙等几十毫秒，比引依赖省事。
+   */
+  function withHandoverLock(file, fn) {
+    const lockPath = `${file}.lock`;
+    const deadline = Date.now() + 2000;
+    let fd = null;
+    for (;;) {
+      try {
+        fd = openSync(lockPath, 'wx');
+        break;
+      } catch (err) {
+        if (err?.code !== 'EEXIST' || Date.now() > deadline) break;
+        const until = Date.now() + 40;
+        while (Date.now() < until) {
+          /* 等另一个会话把这一小段写完 */
+        }
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* 忽略 */ }
+        try { unlinkSync(lockPath); } catch { /* 忽略 */ }
+      }
+    }
+  }
+
   /** 每次写完都把当天那份同步成「交接-最新.md」，接手时读固定名即可。 */
   function mirrorLatest(file) {
     try {
@@ -550,12 +581,18 @@ export function apply(ctx, config) {
   /**
    * 把某一档的交接动作落到磁盘上，返回要追加进注入的那一行指针；写不出来返回 null。
    *
-   * 2026-11-29 起**一天一份**（`交接-<日期>.md`），多个会话往同一份里加自己的段：
-   * - 文件里还没有本会话的段：新文件先补文件头，再追加本会话的五段模板
-   *   （返回 `模板已生成：<路径>`）；
-   * - 已经有本会话的段：交接档（writeMode 'create'）不动内容（`交接已存在：<路径>`）；
-   *   折叠 / 用完档追加一段带会话短 id 的更新块（`交接已更新：<路径>`）。
-   * 每次写完都把当天这份覆盖成 `交接-最新.md`。任何异常都吞掉，只写诊断日志。
+   * 2026-11-29 起**一天一份**（`交接-<日期>.md`），多个会话往同一份里加自己的段。
+   *
+   * **只用 append，永不整份重写**（2026-11-29 修并发）：原来"新会话第一次写"是
+   * 读文件 → 拼 body → 整份覆盖写；两个会话同时走到这一步时，后写的会把先写的那段
+   * 覆盖掉（read-modify-write 竞争），症状是「少一段」且没有任何报错。
+   * 现在：
+   * - 文件不存在：`wx` 独占创建并写文件头，谁先建谁写，另一个拿到 EEXIST 直接跳过；
+   * - 段在不在：读一次只当参考，**不作覆盖依据**；
+   * - 写段 / 写更新块一律 `appendFileSync`；
+   * - 外面再套一把 `<file>.lock` 互斥，减少同毫秒重复追加。
+   * 最坏结果是多一段（可读、可人工合并），不会静默丢段。
+   * 每次写完都把当天这份覆盖成 `交接-最新.md`；异常一律吞掉，只写诊断日志。
    */
   function writeHandoverForTier(settings, sessionId, reminder, agent) {
     const now = new Date();
@@ -564,28 +601,38 @@ export function apply(ctx, config) {
     const file = resolve(dir, dayFileName(now));
     try {
       mkdirSync(dir, { recursive: true });
-      const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
-      const hasSession = existing.includes(sessionMarker(sessionId));
       const timeText = clockTimeText(settings);
-      if (!hasSession) {
-        const section = renderSessionSection(now, sessionId, timeText);
-        const body =
-          existing === ''
-            ? `${renderFileHeader(now)}${section}`
-            : `${existing}${existing.endsWith('\n') ? '' : '\n'}${section}`;
-        writeFileSync(file, body, 'utf8');
+      return withHandoverLock(file, () => {
+        // ① 文件不存在就独占创建（并发时只有一个能建成，另一个 EEXIST 跳过）
+        try {
+          const fd = openSync(file, 'wx');
+          try {
+            writeFileSync(fd, renderFileHeader(now), 'utf8');
+          } finally {
+            closeSync(fd);
+          }
+          diag(`handover file created=${file}`);
+        } catch (err) {
+          if (err?.code !== 'EEXIST') throw err;
+        }
+        // ② 本会话的段在不在（只作参考）
+        const existing = readFileSync(file, 'utf8');
+        const hasSession = existing.includes(sessionMarker(sessionId));
+        if (!hasSession) {
+          appendFileSync(file, renderSessionSection(now, sessionId, timeText), 'utf8');
+          mirrorLatest(file);
+          diag(`handover section appended=${file}`);
+          return `模板已生成：${file}`;
+        }
+        if (reminder.writeMode === 'create') {
+          diag(`handover section exists=${file}`);
+          return `交接已存在：${file}`;
+        }
+        appendFileSync(file, renderUpdateBlock(settings[reminder.percentKey], timeText, sessionId), 'utf8');
         mirrorLatest(file);
-        diag(`handover section created=${file}`);
-        return `模板已生成：${file}`;
-      }
-      if (reminder.writeMode === 'create') {
-        diag(`handover section exists=${file}`);
-        return `交接已存在：${file}`;
-      }
-      appendFileSync(file, renderUpdateBlock(settings[reminder.percentKey], timeText, sessionId), 'utf8');
-      mirrorLatest(file);
-      diag(`handover updated percent=${settings[reminder.percentKey]} file=${file}`);
-      return `交接已更新：${file}`;
+        diag(`handover updated percent=${settings[reminder.percentKey]} file=${file}`);
+        return `交接已更新：${file}`;
+      });
     } catch (err) {
       diag(`handover write failed file=${file} ${String(err?.message ?? err)}`);
       return null;
