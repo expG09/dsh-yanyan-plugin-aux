@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
@@ -103,7 +103,11 @@ const workDir = mkdtempSync(join(tmpdir(), 'aux-settings-test-'));
 
 try {
   test('出厂默认值就是 patch 里那十七项', () => {
-    assert.deepEqual(DEFAULT_SETTINGS.clockFile, 'G:\\yanyan-workspace\\report-cache\\clock.md');
+    assert.deepEqual(
+      DEFAULT_SETTINGS.clockFile,
+      join(homedir(), '.dsh', 'aux', 'clock.md'),
+      '默认值应落在用户数据目录（自包含、不硬编码盘符）',
+    );
     assert.equal(DEFAULT_SETTINGS.clockIntervalHours, 6);
     assert.equal(DEFAULT_SETTINGS.injectPerTurn, true);
     // 三个「写交接」勾：出厂默认都开

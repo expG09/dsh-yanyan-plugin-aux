@@ -118,7 +118,8 @@ const REMINDERS = Object.freeze([
     percentKey: 'handoverPercent',
     handoverKey: 'handoverTemplateEnabled',
     writeMode: 'create',
-    text: (percent) => `上下文 ${percent}%：该写交接了——长任务先把结论落盘，再往下做。`,
+    text: (percent) =>
+      `上下文 ${percent}%：该收尾了——交接（这一场的结论）、长期记忆（值得以后翻的）、技能（今天学到的），三样过一遍。`,
   },
   {
     key: 'compactSoon',
@@ -142,18 +143,22 @@ const LEDGER_REMINDER_TEXT = '顺带把这一场的结论落进长期记忆。';
 /**
  * 翻技能提醒：水位到点就注入一句，提醒去看「怎么说话」那份技能。
  * 每档每会话只说一次，名额跟其它档位分开记（key 不能重名）。
+ *
+ * **注意这一组没有「填 0 = 关闭」的约定**——上面 REMINDERS 才有；这里 percent
+ * 就是触发水位。0.1 表示会话一开始（水位 ≥ 1% 时）就触发一次。
+ * 想关掉整组就把 SKILL_REMINDERS 清空，别指望填 0。
  * 想改档位直接改这里的 percent。
  */
 const SKILL_REMINDERS = Object.freeze([
   {
-    key: 'skill20',
-    percent: 20,
-    text: '翻一下 speak-like-a-person（怎么说话）——后面这几十轮别掉回模板腔。',
+    key: 'skillStart',
+    percent: 0.1,
+    text: '开场给说话定个调：不铺垫、不复述问题；判断先给，没看法就说没看法；别为了让对方舒服把真问题吞掉。要细的，翻一下自己那份说话技能。',
   },
   {
-    key: 'skill55',
+    key: 'skillLate',
     percent: 55,
-    text: '再翻一下 speak-like-a-person，离上回看已经隔了一大截。',
+    text: '快到折叠了：说话靠的是当下这口气，折叠之后会淡。趁现在把要紧的结论、和说话上的调整落下来。',
   },
 ]);
 

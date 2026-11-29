@@ -58,7 +58,7 @@
 | 键 | 类型 | 示例 | 说明 |
 | --- | --- | --- | --- |
 | `scopeSessions` | string[] | `[]` | 全局生效范围。空数组 = 所有会话；非空只在「等于或以其开头」的会话里注入**任何内容**（读数、四档提醒、换新提醒）。去空白、去空串、去重；非数组回落默认。**只管注入，不管时钟**。 |
-| `clockFile` | string | `G:\yanyan-workspace\report-cache\clock.md` | 时钟行追加到哪个文件。目录不存在会自动建。 |
+| `clockFile` | string | `~/.dsh/aux/clock.md`（用户数据目录） | 时钟行追加到哪个文件。目录不存在会自动建。自包含默认值，不用手填。 |
 | `clockIntervalHours` | number | `6` | 时钟行间隔（小时），合法范围 1–168；超出按非法处理，回落到默认。 |
 | `injectPerTurn` | boolean | `true` | 是否每轮第一步注入读数。关掉只影响读数，提醒不受它影响。 |
 | `handoverPercent` | number | `50` | 提醒交接线（%），钳制到 0–100。**0 = 关闭交接档**（不提醒、不写文件）。 |

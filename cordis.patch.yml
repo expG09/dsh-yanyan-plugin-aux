@@ -3,7 +3,6 @@
       name: 'dsh-yanyan-plugin-aux'
       config:
         scopeSessions: []
-        clockFile: 'G:\yanyan-workspace\report-cache\clock.md'
         clockIntervalHours: 6
         injectPerTurn: true
         handoverPercent: 50
