@@ -72,7 +72,15 @@ import {
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { renderTemplate, renderUpdateBlock, resolveHandoverDir, templateFileName } from './lib/handover.js';
+import {
+  LATEST_COPY_NAME,
+  dayFileName,
+  renderFileHeader,
+  renderSessionSection,
+  renderUpdateBlock,
+  resolveHandoverDir,
+  sessionMarker,
+} from './lib/handover.js';
 import { isRotateDue } from './lib/rotate-schedule.js';
 import {
   DEFAULT_SETTINGS,
@@ -224,8 +232,7 @@ function localDayInfo(nowMs, timeZone) {
 }
 
 /** 启动与注入的自检日志：写在 clock 同目录的 aux-debug.log，超过 200KB 就不再写。 */
-function makeDiag(clockFile) {
-  const file = clockFile ? join(dirname(clockFile), 'aux-debug.log') : '';
+function makeDiag(file) {
   return (msg) => {
     if (!file) return;
     try {
@@ -322,7 +329,10 @@ function makeStateStore(file) {
 }
 
 export function apply(ctx, config) {
-  const diag = makeDiag(config?.clockFile ?? '');
+  // 诊断日志固定写在用户数据目录，跟 clock.md 放一起：不依赖 patch config
+  // （2026-11-29 修：2.8.0 把 patch 里的 clockFile 删了，config.clockFile 变成空，
+  //  旧写法 diag('') 之后一条日志都不写，排查时等于没有日志）。
+  const diag = makeDiag(join(homedir(), '.dsh', 'aux', 'aux-debug.log'));
   diag(`apply start clockFile=${config?.clockFile ?? '(none)'}`);
   /** patch 里的 config 规整后作为出厂默认；设置文件被删掉时回到这一份。 */
   const patchDefaults = normalizeSettings(config, DEFAULT_SETTINGS);
@@ -491,13 +501,11 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 交接文件的绝对路径；定不出目录就返回 null。
-   *
-   * 目录与时钟文件**解耦**（2026-11-29）：`settings.handoverDir` 填了就用它；留空则用
-   * 第一次能拿到工作区时锁存下来的目录（`<工作区>/report-cache`）；再不行退 `~/.dsh/aux`。
-   * 文件名 `交接-<yyyy-MM-dd>-<会话 id 后 8 位>.md`，日期按进程本地时区。
+   * 交接目录；定不出来就是空串。目录与时钟文件**解耦**（2026-11-29）：
+   * `settings.handoverDir` 填了就用它；留空则用第一次能拿到工作区时锁存下来的目录
+   * （`<工作区>/report-cache`）；再不行退 `~/.dsh/aux`。
    */
-  function handoverFilePath(settings, sessionId, now, agent) {
+  function handoverDirOf(settings, agent) {
     const latched = latchStore.read();
     const { dir, latch } = resolveHandoverDir({
       handoverDir: settings.handoverDir,
@@ -509,8 +517,23 @@ export function apply(ctx, config) {
       latchStore.write(latch);
       diag(`handover dir latched=${latch}`);
     }
+    return dir;
+  }
+
+  /** 交接文件路径（一天一份）；定不出目录就返回 null。 */
+  function handoverFilePath(settings, sessionId, now, agent) {
+    const dir = handoverDirOf(settings, agent);
     if (dir === '') return null;
-    return resolve(dir, templateFileName(now, sessionId));
+    return resolve(dir, dayFileName(now));
+  }
+
+  /** 每次写完都把当天那份同步成「交接-最新.md」，接手时读固定名即可。 */
+  function mirrorLatest(file) {
+    try {
+      copyFileSync(file, join(dirname(file), LATEST_COPY_NAME));
+    } catch (err) {
+      diag(`handover mirror failed ${String(err?.message ?? err)}`);
+    }
   }
 
   /**
@@ -527,40 +550,40 @@ export function apply(ctx, config) {
   /**
    * 把某一档的交接动作落到磁盘上，返回要追加进注入的那一行指针；写不出来返回 null。
    *
-   * - 交接档（writeMode 'create'）：不存在就按五段模板新建（`flag: 'wx'`，保留
-   *   「已存在就不覆盖」的语义），返回 `模板已生成：<路径>`；已存在就**不新建、不改内容**，
-   *   返回 `交接已存在：<路径>`——它本来就是首次写，跨线重复不重复写。
-   * - 折叠 / 用完档（writeMode 'update'）：不存在就先按模板新建（并说「模板已生成」，
-   *   免得交接档没勾时整份文件缺失）；存在就**追加**一段更新块，返回 `交接已更新：<路径>`。
-   *
-   * 追加用 appendFileSync，并在更新块前补一个空行，免得和上文粘在一起。
-   * 任何异常都吞掉，只往诊断日志写一行，绝不影响注入本身。
+   * 2026-11-29 起**一天一份**（`交接-<日期>.md`），多个会话往同一份里加自己的段：
+   * - 文件里还没有本会话的段：新文件先补文件头，再追加本会话的五段模板
+   *   （返回 `模板已生成：<路径>`）；
+   * - 已经有本会话的段：交接档（writeMode 'create'）不动内容（`交接已存在：<路径>`）；
+   *   折叠 / 用完档追加一段带会话短 id 的更新块（`交接已更新：<路径>`）。
+   * 每次写完都把当天这份覆盖成 `交接-最新.md`。任何异常都吞掉，只写诊断日志。
    */
   function writeHandoverForTier(settings, sessionId, reminder, agent) {
     const now = new Date();
-    const file = handoverFilePath(settings, sessionId, now, agent);
-    if (file === null) return null;
+    const dir = handoverDirOf(settings, agent);
+    if (dir === '') return null;
+    const file = resolve(dir, dayFileName(now));
     try {
-      mkdirSync(dirname(file), { recursive: true });
-      let created = false;
-      try {
-        writeFileSync(file, renderTemplate(now, sessionId), { encoding: 'utf8', flag: 'wx' });
-        created = true;
-      } catch (err) {
-        // EEXIST = 之前写过（可能是交接档写的，也可能是同一天跨线重复触发），往下走
-        if (err?.code !== 'EEXIST') throw err;
-      }
-      if (created) {
-        diag(`handover template created=${file}`);
+      mkdirSync(dir, { recursive: true });
+      const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      const hasSession = existing.includes(sessionMarker(sessionId));
+      const timeText = clockTimeText(settings);
+      if (!hasSession) {
+        const section = renderSessionSection(now, sessionId, timeText);
+        const body =
+          existing === ''
+            ? `${renderFileHeader(now)}${section}`
+            : `${existing}${existing.endsWith('\n') ? '' : '\n'}${section}`;
+        writeFileSync(file, body, 'utf8');
+        mirrorLatest(file);
+        diag(`handover section created=${file}`);
         return `模板已生成：${file}`;
       }
       if (reminder.writeMode === 'create') {
-        // 交接档本来就只负责首次写：文件在就不动，只给个指针
-        diag(`handover template exists=${file}`);
+        diag(`handover section exists=${file}`);
         return `交接已存在：${file}`;
       }
-      const block = `\n${renderUpdateBlock(settings[reminder.percentKey], clockTimeText(settings))}`;
-      appendFileSync(file, block, 'utf8');
+      appendFileSync(file, renderUpdateBlock(settings[reminder.percentKey], timeText, sessionId), 'utf8');
+      mirrorLatest(file);
       diag(`handover updated percent=${settings[reminder.percentKey]} file=${file}`);
       return `交接已更新：${file}`;
     } catch (err) {
