@@ -192,6 +192,7 @@ window.__ModuleLoader__.load({
       scopeSessions: Array.isArray(settings.scopeSessions) ? settings.scopeSessions.join(',') : '',
       clockIntervalHours: String(settings.clockIntervalHours ?? 6),
       clockFile: String(settings.clockFile ?? ''),
+      handoverDir: String(settings.handoverDir ?? ''),
       injectPerTurn: settings.injectPerTurn !== false,
       // 三档各自的「写交接」勾默认开：只有明确是 false 才显示「未勾选」，读坏/缺项都按开显示
       handoverTemplateEnabled: settings.handoverTemplateEnabled !== false,
@@ -430,6 +431,7 @@ window.__ModuleLoader__.load({
         try {
           const r = await jpost('/settings', {
             clockFile,
+            handoverDir: draft.handoverDir.trim(),
             clockIntervalHours: hours,
             injectPerTurn: draft.injectPerTurn,
             // 三档各自的「写交接」勾：百分比为 0 时它们不生效，但仍原样保存，改回来就不用重设
@@ -589,6 +591,18 @@ window.__ModuleLoader__.load({
             disabled,
             placeholder: 'G:\\...\\clock.md',
             onChange: (e) => setDraft({ ...draft, clockFile: e.target.value }),
+            style: { ...S.input, fontFamily: 'ui-monospace, monospace' },
+          })),
+
+        h(Field, {
+          title: '交接目录',
+          note: '交接文件写到哪个目录。留空＝自动：用第一个触发提醒的会话的工作区（<工作区>/report-cache），定下来就不再变；也可以填绝对路径。保存后立即生效。',
+        },
+          h('input', {
+            type: 'text',
+            value: draft.handoverDir,
+            disabled,
+            onChange: (e) => setDraft({ ...draft, handoverDir: e.target.value }),
             style: { ...S.input, fontFamily: 'ui-monospace, monospace' },
           })),
 

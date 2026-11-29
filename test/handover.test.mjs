@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { dateKey, renderTemplate, renderUpdateBlock, templateFileName } from '../lib/handover.js';
+import { dateKey, renderTemplate, renderUpdateBlock, resolveHandoverDir, templateFileName } from '../lib/handover.js';
 
 /** 本地时间 2026-11-18 深夜：证明取的是本地日期，不是 UTC 日期。 */
 const LOCAL_DAY = new Date(2026, 10, 18, 23, 30, 0);
@@ -152,6 +152,28 @@ test('更新块追加在模板之后：模板五段在前，更新块是后来�
   assert.ok(body.includes('（有则写改了什么、什么时候；没有就写「没有」）\n\n## 更新 · 70%（09:05）'));
   // 更新块没有改动模板正文里的五个小标题
   assert.ok(body.indexOf('## 一、本场做了什么') < body.indexOf('## 更新 · 70%'));
+});
+
+
+test('交接目录：设置里填了就用它，不再锁存', () => {
+  const r = resolveHandoverDir({ handoverDir: 'D:\\out\\handover', latched: 'C:\\old', workspace: 'G:\\ws' });
+  assert.equal(r.dir, 'D:\\out\\handover');
+});
+
+test('交接目录：留空且没锁存时，用工作区下的 report-cache 并锁下来', () => {
+  const r = resolveHandoverDir({ handoverDir: '', latched: '', workspace: 'G:\\yanyan-workspace' });
+  assert.equal(r.dir, 'G:\\yanyan-workspace\\report-cache');
+  assert.equal(r.latch, r.dir);
+});
+
+test('交接目录：已锁存就直接用，不被后面的会话带跑', () => {
+  const r = resolveHandoverDir({ handoverDir: '', latched: 'G:\\first\\report-cache', workspace: 'D:\\second' });
+  assert.equal(r.dir, 'G:\\first\\report-cache');
+});
+
+test('交接目录：拿不到工作区就退回兜底目录', () => {
+  const r = resolveHandoverDir({ handoverDir: '', latched: '', workspace: '', fallback: 'C:\\fallback' });
+  assert.equal(r.dir, 'C:\\fallback');
 });
 
 console.log(`PASS ${passed}`);

@@ -72,7 +72,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { renderTemplate, renderUpdateBlock, templateFileName } from './lib/handover.js';
+import { renderTemplate, renderUpdateBlock, resolveHandoverDir, templateFileName } from './lib/handover.js';
 import { isRotateDue } from './lib/rotate-schedule.js';
 import {
   DEFAULT_SETTINGS,
@@ -244,6 +244,46 @@ function makeDiag(clockFile) {
  * 这个文件只放状态、不放用户设置（设置永远在 aux-settings.json）。读不到、写不进
  * 都不许影响会话：读失败当「从没提醒过」，写失败吞掉，宿主另有内存兜底。
  */
+/** 交接目录的锁存（单独一个小文件，别去动 aux-state.json 的既有结构）。 */
+function makeLatchStore(file) {
+  function read() {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      return typeof parsed?.handoverDir === 'string' ? parsed.handoverDir : '';
+    } catch {
+      return '';
+    }
+  }
+  function write(dir) {
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${JSON.stringify({ handoverDir: dir }, null, 2)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return { read, write };
+}
+
+/** 从 agent 身上尽力拿工作区绝对路径；拿不到返回空串（调用方退回兜底目录）。 */
+function resolveWorkspace(agent) {
+  const picks = [
+    agent?.session?.cwd,
+    agent?.session?.header?.cwd,
+    agent?.session?.header?.workspace,
+    agent?.session?.header?.workspacePath,
+    agent?.session?.meta?.cwd,
+    agent?.cwd,
+    agent?.workspace,
+    agent?.config?.cwd,
+  ];
+  for (const v of picks) {
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+  }
+  return '';
+}
+
 function makeStateStore(file) {
   /** 返回 `{ lastRotateReminderAt, lastMemoryReminderDay }`，值要么是字符串要么是 null。 */
   function read() {
@@ -290,6 +330,8 @@ export function apply(ctx, config) {
   const settingsFile = join(homedir(), '.dsh', 'aux-settings.json');
   /** 换新提醒的状态文件：只存 lastRotateReminderAt。 */
   const stateStore = makeStateStore(join(homedir(), '.dsh', 'aux-state.json'));
+  /** 交接目录锁存：第一次拿到工作区时定下来，之后一直用它（设置里填了就以设置为准）。 */
+  const latchStore = makeLatchStore(join(homedir(), '.dsh', 'aux', 'handover-dir.json'));
 
   /** 文件指纹：有文件用 mtimeMs，没有就记 'missing'。 */
   function readStamp() {
@@ -449,16 +491,26 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 交接文件的绝对路径；没有 clockFile 就没有落盘位置，返回 null。
+   * 交接文件的绝对路径；定不出目录就返回 null。
    *
-   * 目录取 `clockFile` 的目录（默认就是 `report-cache\`），文件名
-   * `交接-<yyyy-MM-dd>-<会话 id 后 8 位>.md`，日期按进程本地时区
-   * （clockFile 的 timeZone 只管时钟行，文件名跟着机器本地时间走，够用且不会歧义）。
+   * 目录与时钟文件**解耦**（2026-11-29）：`settings.handoverDir` 填了就用它；留空则用
+   * 第一次能拿到工作区时锁存下来的目录（`<工作区>/report-cache`）；再不行退 `~/.dsh/aux`。
+   * 文件名 `交接-<yyyy-MM-dd>-<会话 id 后 8 位>.md`，日期按进程本地时区。
    */
-  function handoverFilePath(settings, sessionId, now) {
-    const clockFile = settings.clockFile;
-    if (!clockFile) return null;
-    return resolve(dirname(clockFile), templateFileName(now, sessionId));
+  function handoverFilePath(settings, sessionId, now, agent) {
+    const latched = latchStore.read();
+    const { dir, latch } = resolveHandoverDir({
+      handoverDir: settings.handoverDir,
+      latched,
+      workspace: resolveWorkspace(agent),
+      fallback: join(homedir(), '.dsh', 'aux'),
+    });
+    if (latch !== '' && latch !== latched) {
+      latchStore.write(latch);
+      diag(`handover dir latched=${latch}`);
+    }
+    if (dir === '') return null;
+    return resolve(dir, templateFileName(now, sessionId));
   }
 
   /**
@@ -484,9 +536,9 @@ export function apply(ctx, config) {
    * 追加用 appendFileSync，并在更新块前补一个空行，免得和上文粘在一起。
    * 任何异常都吞掉，只往诊断日志写一行，绝不影响注入本身。
    */
-  function writeHandoverForTier(settings, sessionId, reminder) {
+  function writeHandoverForTier(settings, sessionId, reminder, agent) {
     const now = new Date();
-    const file = handoverFilePath(settings, sessionId, now);
+    const file = handoverFilePath(settings, sessionId, now, agent);
     if (file === null) return null;
     try {
       mkdirSync(dirname(file), { recursive: true });
@@ -588,7 +640,7 @@ export function apply(ctx, config) {
         let text = reminder.text(watermark.percent);
         if (settings[reminder.handoverKey] === true) {
           // 写失败就只是少了这一行：提醒照发，不假装文件已经在了
-          const handoverLine = writeHandoverForTier(settings, sessionId, reminder);
+          const handoverLine = writeHandoverForTier(settings, sessionId, reminder, agent);
           if (handoverLine !== null) text += `\n${handoverLine}`;
         }
         texts.push(text);
