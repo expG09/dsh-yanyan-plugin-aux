@@ -62,8 +62,11 @@
  */
 import {
   appendFileSync,
+  closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   statSync,
   unlinkSync,
