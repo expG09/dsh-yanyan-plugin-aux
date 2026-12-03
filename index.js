@@ -83,6 +83,7 @@ import {
   renderUpdateBlock,
   resolveHandoverDir,
   sessionMarker,
+  sessionSectionText,
 } from './lib/handover.js';
 import { isRotateDue } from './lib/rotate-schedule.js';
 import {
@@ -164,13 +165,15 @@ const SKILL_REMINDERS = Object.freeze([
   {
     key: 'skillStart',
     percent: 0.1,
-    text: '开场给说话定个调：不铺垫、不复述问题；判断先给，没看法就说没看法；别为了让对方舒服把真问题吞掉。要细的，翻一下自己那份说话技能。',
+    text: '开场给说话定个调：不铺垫、不复述问题；判断先给，没看法就说没看法；别为了让对方舒服把真问题吞掉。先读完再开口。要细的翻一下自己那份说话技能；看不懂的梗查 meme-lookup；拿不准就先查目录再答。',
   },
-  {
-    key: 'skillLate',
-    percent: 55,
-    text: '快到折叠了：说话靠的是当下这口气，折叠之后会淡。趁现在把要紧的结论、和说话上的调整落下来。',
-  },
+  // 每 20% 再提一次（2026-12-04 从每 10% 放宽：实测 10% 太密，反而整段被略过）。
+  // 摘要多带一项「用词别书面」——2026-12-03 说过「这是推的」这种书面词，三条症状里没有它。
+  ...[20, 40, 60].map((p) => ({
+    key: `skill${p}`,
+    percent: p,
+    text: `上下文 ${p}%：又滑了一段，翻一眼说话那份——对称句、应声开头、判断多事实少、用词别书面，哪条在犯就改哪条。`,
+  })),
 ]);
 
 /** token 数按 K 显示，去掉无意义的 .0 尾巴；不足 1K 就报原数。 */
@@ -343,7 +346,37 @@ export function apply(ctx, config) {
   const settingsFile = join(homedir(), '.dsh', 'aux-settings.json');
   /** 换新提醒的状态文件：只存 lastRotateReminderAt。 */
   const stateStore = makeStateStore(join(homedir(), '.dsh', 'aux-state.json'));
-  /** 交接目录锁存：第一次拿到工作区时定下来，之后一直用它（设置里填了就以设置为准）。 */
+  /** 记录「本会话的交接段最后一次被检测到已填」的时间戳；用来做 6 小时宽限。 */
+  const filledStore = (() => {
+    const file = join(homedir(), '.dsh', 'aux', 'handover-filled.json');
+    function readAll() {
+      try {
+        const parsed = JSON.parse(readFileSync(file, 'utf8'));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    return {
+      get(sessionId) {
+        const all = readAll();
+        const v = all[sessionId];
+        return Number.isFinite(v) ? v : 0;
+      },
+      set(sessionId, at) {
+        try {
+          const all = readAll();
+          all[sessionId] = at;
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`, 'utf8');
+        } catch {
+          /* 记不上就退回"没有记录"，最多多催一次 */
+        }
+      },
+    };
+  })();
+
+/** 交接目录锁存：第一次拿到工作区时定下来，之后一直用它（设置里填了就以设置为准）。 */
   const latchStore = makeLatchStore(join(homedir(), '.dsh', 'aux', 'handover-dir.json'));
 
   /** 文件指纹：有文件用 mtimeMs，没有就记 'missing'。 */
@@ -561,6 +594,46 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * 当天那份交接里，占位符还在不在——还在就说明还没填内容（2026-12-04 加）。
+   *
+   * 用途：50% 之后每轮催一次「现在写交接」，直到占位符消失。
+   * 原来那档提醒每会话只说一次，赶上我在回别人的话就再也不会出现。
+   */
+  /** 本会话的交接段填了没有；"已填"时顺手记一次时间戳。 */
+  function handoverFilledNow(settings, agent, sessionId) {
+    const dir = handoverDirOf(settings, agent);
+    if (dir === '') return false;
+    const file = resolve(dir, dayFileName(new Date()));
+    try {
+      if (!existsSync(file)) return false;
+      const section = sessionSectionText(readFileSync(file, 'utf8'), sessionId);
+      if (section === null) return false;
+      return !(
+        section.includes('（3–5 条，一句话一条）')
+        || section.includes('（这一档的进展、新结论、状态变化，补在这里）')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 这一轮要不要催写交接。
+   *
+   * 2026-12-04 修：原来只要"当天那份没有本会话的段"就催——可会话是跨天的，
+   * 昨晚刚写完、今天刚过午夜就被当成"几天没交接"。
+   * 现在加 6 小时宽限：距上次"检测到本会话段已填"超过 6 小时才催（无记录按超过）。
+   */
+  function handoverNeedsWork(settings, agent, sessionId) {
+    if (handoverFilledNow(settings, agent, sessionId)) {
+      filledStore.set(sessionId, Date.now());
+      return false;
+    }
+    const last = filledStore.get(sessionId);
+    return last === 0 || Date.now() - last > 6 * 3600 * 1000;
+  }
+
   /** 每次写完都把当天那份同步成「交接-最新.md」，接手时读固定名即可。 */
   function mirrorLatest(file) {
     try {
@@ -771,6 +844,17 @@ export function apply(ctx, config) {
           stateStore.write({ ...stateStore.read(), lastMemoryReminderDay: lastMemoryReminderDay });
         }
       }
+      // 50% 之后交接还没填：每轮催一次，直到占位符消失（2026-12-04）。
+      // 不做 seen 门：这条的用处就是"反复出现"，只说一次等于没说。
+      // 必须放在「texts 为空就 return」之前，否则没有其它注入的那一轮它根本执行不到。
+      if (
+        settings.handoverPercent > 0 &&
+        watermark.percent >= settings.handoverPercent &&
+        handoverNeedsWork(settings, agent, sessionId)
+      ) {
+        texts.push('交接还没写：现在写（当天那份，把结论落进长期记忆和技能索引），写完再回别人的话。');
+      }
+
       if (texts.length === 0) return decision;
       // 带上会话 id：日志里没有它就没法判断某条注入属于哪个会话（范围限定时尤其重要）
       diag(`inject session=${sessionId} step=${step} texts=${JSON.stringify(texts)}`);

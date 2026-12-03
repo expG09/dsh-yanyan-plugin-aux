@@ -19,6 +19,7 @@ import {
   resolveHandoverDir,
   sessionHead,
   sessionMarker,
+  sessionSectionText,
 } from '../lib/handover.js';
 
 /** 本地时间 2026-11-18 深夜：证明取的是本地日期，不是 UTC 日期。 */
@@ -159,6 +160,32 @@ test('交接目录：已锁存就直接用，不被后面的会话带跑', () =>
 test('交接目录：拿不到工作区就退回兜底目录', () => {
   const r = resolveHandoverDir({ handoverDir: '', latched: '', workspace: '', fallback: 'C:\\fallback' });
   assert.equal(r.dir, 'C:\\fallback');
+});
+
+
+test('取某会话的段：从它的标题切到下一个二级标题', () => {
+  const body =
+    renderFileHeader('2026-11-18') +
+    renderSessionSection('2026-11-18', 'session-aaaa1111', '09:12') +
+    renderSessionSection('2026-11-18', 'session-bbbb2222', '09:15') +
+    renderUpdateBlock(70, '10:30', 'session-aaaa1111');
+
+  const a = sessionSectionText(body, 'session-aaaa1111');
+  assert.ok(a.includes('## 会话 aaaa1111 · 09:12'), '应切到本会话的段');
+  assert.ok(!a.includes('## 会话 bbbb2222'), '不能把别的会话的段算进来');
+  // 更新块是追加在整份文件末尾的，不属于任何一段——切到这里就停，正好说明边界对
+  assert.ok(!a.includes('## 更新 · aaaa1111'), '更新块不该被算进本会话的段');
+
+  const b = sessionSectionText(body, 'session-cccc3333');
+  assert.equal(b, null, '没有这一场就返回 null');
+
+  assert.equal(sessionSectionText('', 'session-aaaa1111'), null);
+});
+
+test('本会话段里的占位符：能判出「还没填」', () => {
+  const fresh = renderFileHeader('2026-11-18') + renderSessionSection('2026-11-18', 'session-aaaa1111', '09:12');
+  const section = sessionSectionText(fresh, 'session-aaaa1111');
+  assert.ok(section.includes('（3–5 条，一句话一条）'), '空模板应含占位符');
 });
 
 console.log(`PASS ${passed}`);
