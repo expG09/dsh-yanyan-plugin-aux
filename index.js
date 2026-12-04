@@ -67,6 +67,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   statSync,
   unlinkSync,
@@ -634,6 +635,33 @@ export function apply(ctx, config) {
     return last === 0 || Date.now() - last > 6 * 3600 * 1000;
   }
 
+  /**
+   * 写盘前把当天那份备份一份（2026-12-04 加）。
+   *
+   * 为什么：多会话共用一份交接，万一有人整份重写，别的会话的段就没了——
+   * 那天凌晨我的段就是这么丢的，而且没有备份可救。这里每次写前存一份带时间戳的副本，
+   * 只留最近 3 份，够救人也不占地方。**任何异常都吞掉**：备份失败不影响主流程。
+   */
+  function backupHandover(file) {
+    try {
+      if (!existsSync(file)) return;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      copyFileSync(file, `${file}.bak-${stamp}`);
+      // 只留最近 3 份
+      const dir = dirname(file);
+      const base = `${file.split(/[\\/]/).pop()}.bak-`;
+      const olds = readdirSync(dir)
+        .filter((name) => name.startsWith(base))
+        .sort()
+        .reverse();
+      for (const name of olds.slice(3)) {
+        try { unlinkSync(resolve(dir, name)); } catch { /* 清不掉就算了 */ }
+      }
+    } catch {
+      /* 备份失败不影响写盘 */
+    }
+  }
+
   /** 每次写完都把当天那份同步成「交接-最新.md」，接手时读固定名即可。 */
   function mirrorLatest(file) {
     try {
@@ -679,7 +707,9 @@ export function apply(ctx, config) {
       mkdirSync(dir, { recursive: true });
       const timeText = clockTimeText(settings);
       return withHandoverLock(file, () => {
-        // ① 文件不存在就独占创建（并发时只有一个能建成，另一个 EEXIST 跳过）
+        // ① 写之前先备份（整份覆盖也救得回来）；备份失败不影响主流程
+        backupHandover(file);
+        // ② 文件不存在就独占创建（并发时只有一个能建成，另一个 EEXIST 跳过）
         try {
           const fd = openSync(file, 'wx');
           try {
