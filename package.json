@@ -1,6 +1,6 @@
 {
   "name": "dsh-yanyan-plugin-aux",
-  "version": "2.9.6",
+  "version": "2.9.7",
   "private": true,
   "type": "module",
   "description": "Yanyan helpers for DeepSeek Harness: per-turn context watermark readings (optionally scoped to specific sessions), a tiered reminder ladder plus an independent long-term-memory tier (each tier is turned off by setting its percentage to 0; the three ladder tiers each carry a write-handover checkbox that only controls whether that tier writes or updates the shared handover file), a periodic clock line, scheduled session-rotation reminders, and a configurable weekly long-term-memory curation reminder (-1 off, 0=Sunday).",
